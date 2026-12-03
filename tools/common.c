@@ -587,7 +587,7 @@ int save_mobi(MOBIData *m, const char *fullpath, const char *suffix) {
     char basename[FILENAME_MAX];
     char dirname[FILENAME_MAX];
     split_fullpath(fullpath, dirname, basename, FILENAME_MAX);
-    const char *ext = (mobi_get_fileversion(m) >= 8) ? "azw3" : "mobi";
+    const char *ext = (mobi_get_fileversion(m) >= 8 && !mobi_is_hybrid(m)) ? "azw3" : "mobi";
     int n;
     if (outdir_opt) {
         n = snprintf(outfile, sizeof(outfile), "%s%s-%s.%s", outdir, basename, suffix, ext);

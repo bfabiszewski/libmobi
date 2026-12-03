@@ -24,6 +24,7 @@
 bool decrypt_opt = false;
 bool encrypt_opt = false;
 bool expiry_opt = false;
+bool keep_hybrid_opt = false;
 
 /* options values */
 char *pid[VOUCHERS_COUNT_MAX];
@@ -39,7 +40,7 @@ time_t valid_to = -1;
  @param[in] progname Executed program name
  */
 static void print_usage(const char *progname) {
-    printf("usage: %s [-d | -e] [-hv] [-p pid] [-f date] [-t date] [-s serial] [-o dir] filename\n", progname);
+    printf("usage: %s [-d | -e] [-hkv] [-p pid] [-f date] [-t date] [-s serial] [-o dir] filename\n", progname);
     printf("       without arguments prints document metadata and exits\n\n");
 
     printf("       Decrypt options:\n");
@@ -51,7 +52,8 @@ static void print_usage(const char *progname) {
     printf("       -e        encrypt (required)\n");
     printf("       -s serial set device serial (may be specified multiple times)\n");
     printf("       -f date   set validity period from date (yyyy-mm-dd) when encrypting (inclusive)\n");
-    printf("       -t date   set validity period to date (yyyy-mm-dd) when encrypting (inclusive)\n\n");
+    printf("       -t date   set validity period to date (yyyy-mm-dd) when encrypting (inclusive)\n");
+    printf("       -k        keep hybrid file as one file, encrypt both parts (experimental)\n\n");
     
     printf("       Common options:\n");
     printf("       -o dir    save output to dir folder\n");
@@ -66,24 +68,17 @@ static void print_usage(const char *progname) {
  @param[in] use_kf8 In case of hybrid file process KF8 part if true, the other part otherwise
  @return SUCCESS or ERROR
  */
-static int do_encrypt(MOBIData *m, bool use_kf8) {
-    
-    MOBI_RET mobi_ret;
-    
-    if (mobi_is_hybrid(m)) {
-        mobi_ret = mobi_remove_hybrid_part(m, !use_kf8);
-        if (mobi_ret != MOBI_SUCCESS) {
-            printf("Error removing hybrid part (%s)\n", libmobi_msg(mobi_ret));
-            return ERROR;
-        }
-        printf("\nProcessing file version %zu from hybrid file\n", mobi_get_fileversion(m));
-    }
-    
-    MOBIExthTag *tags = NULL;
-    MOBIExthTag amazonkeys[] = { EXTH_WATERMARK, EXTH_TTSDISABLE, EXTH_CLIPPINGLIMIT, EXTH_READFORFREE, EXTH_RENTAL, EXTH_UNK407 };
-    MOBIExthTag tamperkeys[ARRAYSIZE(amazonkeys)] = { 0 };
+static const MOBIExthTag amazonkeys[] = { EXTH_WATERMARK, EXTH_TTSDISABLE, EXTH_CLIPPINGLIMIT, EXTH_READFORFREE, EXTH_RENTAL, EXTH_UNK407 };
+
+/**
+ @brief Prepare EXTH tamperproof keys, add dummy watermark if needed
+ 
+ @param[in,out] m MOBIData structure
+ @param[out] tamperkeys Array of ARRAYSIZE(amazonkeys) tags, filled with tags to secure
+ @return Count of tags, zero if tamperproof keys are not supported
+ */
+static size_t prepare_tamperkeys(MOBIData *m, MOBIExthTag tamperkeys[ARRAYSIZE(amazonkeys)]) {
     size_t tags_count = 0;
-    
     if (mobi_get_fileversion(m) >= 4 && m->eh) {
         // EXTH tamperproof keys are required with encryption scheme 2 in mobi version 8
         // and are supported since version 4.
@@ -106,10 +101,20 @@ static int do_encrypt(MOBIData *m, bool use_kf8) {
                 tamperkeys[tags_count++] = amazonkeys[i];
             }
         }
-        
-        tags = tamperkeys;
     }
+    return tags_count;
+}
 
+/**
+ @brief Add DRM vouchers for all serials (or generic voucher if none)
+ 
+ @param[in,out] m MOBIData structure
+ @param[in] tags Tamperproof keys, NULL if none
+ @param[in] tags_count Tags count
+ @return SUCCESS or ERROR
+ */
+static int add_vouchers(MOBIData *m, const MOBIExthTag *tags, const size_t tags_count) {
+    MOBI_RET mobi_ret;
     for (size_t i = 0; i < serial_count; i++) {
         mobi_ret = mobi_drm_addvoucher(m, serial[i], valid_from, valid_to, tags, tags_count);
         if (mobi_ret != MOBI_SUCCESS) {
@@ -124,13 +129,15 @@ static int do_encrypt(MOBIData *m, bool use_kf8) {
             return ERROR;
         }
     }
-    
-    mobi_ret = mobi_drm_encrypt(m);
-    if (mobi_ret != MOBI_SUCCESS) {
-        printf("Error encrypting document (%s)\n", libmobi_msg(mobi_ret));
-        return ERROR;
-    }
-    
+    return SUCCESS;
+}
+
+/**
+ @brief Print encryption summary
+ 
+ @param[in] m MOBIData structure
+ */
+static void print_encryption_info(const MOBIData *m) {
     printf("Encrypting with encryption type %u\n", m->rh->encryption_type);
     if (m->rh->encryption_type == MOBI_ENCRYPTION_V1 && serial_count) {
         printf("Warning! Encryption with device serial number is not supported with this encryption scheme. Skipping serial...\n");
@@ -141,6 +148,122 @@ static int do_encrypt(MOBIData *m, bool use_kf8) {
     if (valid_to != -1) {
         printf("Drm validity period to %s", ctime(&valid_to));
     }
+}
+
+/**
+ @brief Swap headers of KF7 and KF8 parts of hybrid file
+ 
+ @param[in,out] m MOBIData structure
+ */
+static void swap_hybrid_parts(MOBIData *m) {
+    MOBIRecord0Header *rh = m->rh;
+    MOBIMobiHeader *mh = m->mh;
+    MOBIExthHeader *eh = m->eh;
+    m->rh = m->next->rh;
+    m->mh = m->next->mh;
+    m->eh = m->next->eh;
+    m->next->rh = rh;
+    m->next->mh = mh;
+    m->next->eh = eh;
+    m->use_kf8 = !m->use_kf8;
+}
+
+/**
+ @brief Applies DRM to both parts of hybrid file (experimental)
+ 
+ Both parts are encrypted with the same key and share the same vouchers.
+ 
+ @param[in,out] m MOBIData structure, KF8 part loaded (default)
+ @return SUCCESS or ERROR
+ */
+static int do_encrypt_hybrid(MOBIData *m) {
+    
+    if (!m->use_kf8 || m->next == NULL) {
+        printf("Unexpected hybrid file structure\n");
+        return ERROR;
+    }
+    
+    /* KF7 part first */
+    swap_hybrid_parts(m);
+    printf("\nProcessing file version %zu from hybrid file\n", mobi_get_fileversion(m));
+    
+    MOBIExthTag tamperkeys[ARRAYSIZE(amazonkeys)] = { 0 };
+    size_t tags_count = prepare_tamperkeys(m, tamperkeys);
+    if (tags_count == 0) {
+        printf("Legacy part of hybrid file does not support required encryption scheme\n");
+        return ERROR;
+    }
+    if (add_vouchers(m, tamperkeys, tags_count) != SUCCESS) {
+        return ERROR;
+    }
+    MOBI_RET mobi_ret = mobi_drm_encrypt(m);
+    if (mobi_ret != MOBI_SUCCESS) {
+        printf("Error encrypting document (%s)\n", libmobi_msg(mobi_ret));
+        return ERROR;
+    }
+    print_encryption_info(m);
+    
+    /* KF8 part, reuse key and vouchers */
+    swap_hybrid_parts(m);
+    printf("\nProcessing file version %zu from hybrid file\n", mobi_get_fileversion(m));
+    if (mobi_get_fileversion(m) < 4 || m->eh == NULL) {
+        printf("KF8 part of hybrid file does not support required encryption scheme\n");
+        return ERROR;
+    }
+    /* EXTH records were added to both parts by libmobi, verify secured records are identical */
+    for (size_t i = 0; i <= tags_count; i++) {
+        const MOBIExthTag tag = (i < tags_count) ? tamperkeys[i] : EXTH_TAMPERKEYS;
+        const MOBIExthHeader *kf7 = mobi_get_exthrecord_by_tag(m->next, tag);
+        const MOBIExthHeader *kf8 = mobi_get_exthrecord_by_tag(m, tag);
+        if (kf7 == NULL || kf8 == NULL || kf7->size != kf8->size || memcmp(kf7->data, kf8->data, kf7->size) != 0) {
+            printf("EXTH record %u differs between hybrid parts\n", tag);
+            return ERROR;
+        }
+    }
+    mobi_ret = mobi_drm_encrypt(m);
+    if (mobi_ret != MOBI_SUCCESS) {
+        printf("Error encrypting document (%s)\n", libmobi_msg(mobi_ret));
+        return ERROR;
+    }
+    print_encryption_info(m);
+    
+    /* KF7 record0 is serialized from m->next, it needs access to DRM data */
+    m->next->internals = m->internals;
+    m->next->drm_key = m->drm_key;
+    
+    return SUCCESS;
+}
+
+static int do_encrypt(MOBIData *m, bool use_kf8) {
+    
+    MOBI_RET mobi_ret;
+    
+    if (mobi_is_hybrid(m)) {
+        if (keep_hybrid_opt) {
+            return do_encrypt_hybrid(m);
+        }
+        mobi_ret = mobi_remove_hybrid_part(m, !use_kf8);
+        if (mobi_ret != MOBI_SUCCESS) {
+            printf("Error removing hybrid part (%s)\n", libmobi_msg(mobi_ret));
+            return ERROR;
+        }
+        printf("\nProcessing file version %zu from hybrid file\n", mobi_get_fileversion(m));
+    }
+    
+    MOBIExthTag tamperkeys[ARRAYSIZE(amazonkeys)] = { 0 };
+    size_t tags_count = prepare_tamperkeys(m, tamperkeys);
+    
+    if (add_vouchers(m, tags_count ? tamperkeys : NULL, tags_count) != SUCCESS) {
+        return ERROR;
+    }
+    
+    mobi_ret = mobi_drm_encrypt(m);
+    if (mobi_ret != MOBI_SUCCESS) {
+        printf("Error encrypting document (%s)\n", libmobi_msg(mobi_ret));
+        return ERROR;
+    }
+    
+    print_encryption_info(m);
     return SUCCESS;
 }
 
@@ -283,7 +406,7 @@ static int loadfilename(const char *fullpath) {
     mobi_free(m);
     
     /* In case of encrypting hybrid file proceed with KF8 part */
-    if (encrypt_opt && is_hybrid && use_kf8 == false) {
+    if (encrypt_opt && is_hybrid && use_kf8 == false && !keep_hybrid_opt) {
         loadfilename(fullpath);
     }
     return SUCCESS;
@@ -330,7 +453,7 @@ int main(int argc, char *argv[]) {
     }
     opterr = 0;
     int c;
-    while ((c = getopt(argc, argv, "def:ho:p:s:t:vx:")) != -1) {
+    while ((c = getopt(argc, argv, "def:hko:p:s:t:vx:")) != -1) {
         switch(c) {
             case 'd':
                 if (encrypt_opt) {
@@ -362,6 +485,9 @@ int main(int argc, char *argv[]) {
                     return ERROR;  
                 }
                 expiry_opt = true;
+                break;
+            case 'k':
+                keep_hybrid_opt = true;
                 break;
             case 'o':
                 if (strlen(optarg) == 2 && optarg[0] == '-') {

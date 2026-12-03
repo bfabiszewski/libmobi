@@ -13,6 +13,7 @@
 .Ar file
 .Nm
 .Fl e
+.Op Fl k
 .Op Fl o Ar dir
 .Op Fl s Ar serial
 .Op Fl f Ar date
@@ -32,6 +33,9 @@ This tool allows one to specify only one date (start or end).
 In such case the other date will be automatically set to respectively lowest (1970-01-01) or largest (10136-02-16) valid value.
 .Pp
 In case of hybrid files mobidrm separately encrypts both enclosed parts and produces two files: mobi for legacy format and azw3 for KF8 format.
+With
+.Fl k
+flag both parts are encrypted with the same key and saved together as one hybrid mobi file.
 .Pp
 The program also decrypts documents. One must supply device serial number or document PID if DRM was applied for specific device.
 .Pp
@@ -62,6 +66,10 @@ Encrypt. This flag must be set in order to encrypt document.
 Set optional validity period \fBfrom\fR
 .Ar date
 formatted as yyyy-mm-dd. Document will not be valid before this date.
+.It Fl k
+Keep hybrid file as one file (experimental). Both parts are encrypted and saved together
+instead of producing separate mobi and azw3 files. Amazon does not deliver encrypted hybrid files,
+so support on devices is not guaranteed.
 .It Fl s Ar serial
 Set optional device
 .Ar serial
@@ -101,6 +109,10 @@ The following command encrypts document targeting two devices using their serial
 The following command encrypts document for device with given serial number. Document will only be valid within given period (inclusive).
 .Pp
 .Dl % mobidrm -e -s B001XXXXXXXXXX01 -f 2021-01-01 -t 2021-01-31 example.mobi
+.Pp
+The following command encrypts hybrid document for device with given serial number and keeps both parts in one file.
+.Pp
+.Dl % mobidrm -e -k -s B001XXXXXXXXXX01 -t 2021-01-31 example.mobi
 .Sh RETURN VALUES
 The
 .Nm

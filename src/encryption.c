@@ -287,8 +287,11 @@ static size_t mobi_vouchers_get(MOBIVoucher **drm, const MOBIData *m) {
     if (offset == MOBI_NOTSET || count == 0) {
         return 0;
     }
-    /* First record */
-    MOBIPdbRecord *rec = m->rec;
+    /* Record 0 of current part (KF8 part of hybrid file has its own) */
+    MOBIPdbRecord *rec = mobi_get_record_by_seqnumber(m, mobi_get_kf8offset(m));
+    if (rec == NULL) {
+        return 0;
+    }
     MOBIBuffer *buf = mobi_buffer_init_null(rec->data, rec->size);
     if (buf == NULL) {
         debug_print("%s\n", "Memory allocation failed");
@@ -1202,17 +1205,12 @@ static void mobi_drm_unset(MOBIData *m) {
  */
 static MOBI_RET mobi_drm_records(MOBIData *m, const bool is_decryption) {
  
-    /* FIXME: hybrid files are not encrypted, are they? */
-    size_t text_rec_index = 1;
-    
-    if (!is_decryption) {
-        const size_t offset = mobi_get_kf8offset(m);
-        if (m->rh == NULL || m->rh->text_record_count == 0) {
-            debug_print("%s", "Text records not found in MOBI header\n");
-            return MOBI_DATA_CORRUPT;
-        }
-        text_rec_index = 1 + offset;
+    if (m->rh == NULL || m->rh->text_record_count == 0) {
+        debug_print("%s", "Text records not found in MOBI header\n");
+        return MOBI_DATA_CORRUPT;
     }
+    /* text records of current part (KF8 part of hybrid file starts after its record 0) */
+    const size_t text_rec_index = 1 + mobi_get_kf8offset(m);
     
     size_t text_rec_count = m->rh->text_record_count;
     const uint16_t compression_type = m->rh->compression_type;
