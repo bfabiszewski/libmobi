@@ -515,7 +515,7 @@ MOBI_RET mobi_write_ncx(MOBIRawml *rawml, const NCX *ncx, const OPF *opf, uint32
     xml_ret = xmlTextWriterEndDocument(writer);
     if (xml_ret < 0) { goto cleanup; }
     xmlFreeTextWriter(writer);
-    const char *ncx_xml = (const char *) buf->content;
+    const char *ncx_xml = (const char *) xmlBufferContent(buf);
     mobi_ncx_add_to_rawml(ncx_xml, rawml);
     xmlBufferFree(buf);
     return MOBI_SUCCESS;
@@ -2041,7 +2041,7 @@ MOBI_RET mobi_build_opf(MOBIRawml *rawml, const MOBIData *m) {
     if (xml_ret < 0) { goto cleanup; }
     
     xmlFreeTextWriter(writer);
-    const char *opf_xml = (const char *) buf->content;
+    const char *opf_xml = (const char *) xmlBufferContent(buf);
     mobi_opf_add_to_rawml(opf_xml, rawml);
     xmlBufferFree(buf);
     mobi_free_opf(&opf);
