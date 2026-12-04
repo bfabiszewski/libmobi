@@ -68,6 +68,7 @@ typedef xmlTextWriter *xmlTextWriterPtr;
 
 xmlBufferPtr xmlBufferCreate(void);
 void xmlBufferFree(xmlBufferPtr buf);
+const xmlChar * xmlBufferContent(const xmlBuffer *buf);
 xmlTextWriterPtr xmlNewTextWriterMemory(xmlBufferPtr xmlbuf, int compression);
 void xmlFreeTextWriter(xmlTextWriterPtr writer);
 int xmlTextWriterStartDocument(xmlTextWriterPtr writer, const char *version,

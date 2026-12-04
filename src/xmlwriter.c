@@ -394,6 +394,17 @@ void xmlBufferFree(xmlBufferPtr buf) {
 }
 
 /**
+ @brief Get content of XML buffer
+ 
+ @param[in] buf XML buffer
+ @return Pointer to buffer content, NULL on error
+ */
+const xmlChar * xmlBufferContent(const xmlBuffer *buf) {
+    if (buf == NULL) { return NULL; }
+    return buf->content;
+}
+
+/**
  @brief Initialize TextWriter structure
  
  @param[in] xmlbuf Initialized xml output buffer
