@@ -31,7 +31,7 @@
         -v             show version and exit
 
 ## mobidrm
-    usage: mobidrm [-d | -e] [-hv] [-p pid] [-f date] [-t date] [-s serial] [-o dir] filename
+    usage: mobidrm [-d | -e] [-hkv] [-p pid] [-f date] [-t date] [-s serial] [-o dir] filename
         without arguments prints document metadata and exits
 
         Decrypt options:
@@ -44,6 +44,7 @@
         -s serial set device serial (may be specified multiple times)
         -f date   set validity period from date (yyyy-mm-dd) when encrypting (inclusive)
         -t date   set validity period to date (yyyy-mm-dd) when encrypting (inclusive)
+        -k        keep hybrid file as one file, encrypt both parts (experimental)
 
         Common options:
         -o dir    save output to dir folder
