@@ -228,7 +228,14 @@ MOBI_RET mobi_build_opf_guide(OPF *opf, const MOBIRawml *rawml) {
  @param[in] seq Sequential number for playOrder attribute
  @return MOBI_RET status code (on success MOBI_SUCCESS)
  */
-MOBI_RET mobi_write_ncx_level(xmlTextWriterPtr writer, const NCX *ncx, const size_t level, const size_t from, const size_t to, size_t *seq) {
+static inline int parent_id_cycle_guard(size_t *steps, const size_t count) {
+    /* A valid parent chain visits each ancestor at most once, so it cannot be
+     * longer than the number of entries. A longer walk means the parent links
+     * form a cycle (crafted/corrupt NCX) -> stop to avoid an infinite loop. */
+    return (++(*steps) > count);
+}
+
+MOBI_RET mobi_write_ncx_level(xmlTextWriterPtr writer, const NCX *ncx, const size_t count, const size_t level, const size_t from, const size_t to, size_t *seq) {
     for (size_t i = from; i <= to; i++) {
         if (level != ncx[i].level) {
             continue;
@@ -246,7 +253,12 @@ MOBI_RET mobi_write_ncx_level(xmlTextWriterPtr writer, const NCX *ncx, const siz
         }
         strcpy(id, "toc");
         size_t curr_id = i;
+        size_t steps = 0;
         while (curr_id != MOBI_NOTSET) {
+            if (parent_id_cycle_guard(&steps, count)) {
+                debug_print("%s\n", "Skip id of ncx entry with cyclic parent chain");
+                break;
+            }
             size_t parent_id = ncx[curr_id].parent;
             if (parent_id == curr_id) {
                 debug_print("%s\n", "Skip id of corrupt ncx entry");
@@ -299,7 +311,7 @@ MOBI_RET mobi_write_ncx_level(xmlTextWriterPtr writer, const NCX *ncx, const siz
         if (xml_ret < 0) { return MOBI_XML_ERR; }
         debug_print("%s - %s\n", ncx[i].text, ncx[i].target);
         if (ncx[i].first_child != MOBI_NOTSET && ncx[i].last_child != MOBI_NOTSET) {
-            MOBI_RET ret = mobi_write_ncx_level(writer, ncx, level + 1, ncx[i].first_child, ncx[i].last_child, seq);
+            MOBI_RET ret = mobi_write_ncx_level(writer, ncx, count, level + 1, ncx[i].first_child, ncx[i].last_child, seq);
             if (ret != MOBI_SUCCESS) {
                 return ret;
             }
@@ -507,7 +519,7 @@ MOBI_RET mobi_write_ncx(MOBIRawml *rawml, const NCX *ncx, const OPF *opf, uint32
     if (ncx && rawml->ncx->entries_count > 0) {
         const size_t count = rawml->ncx->entries_count;
         size_t seq = 1;
-        ret = mobi_write_ncx_level(writer, ncx, 0, 0, count - 1, &seq);
+        ret = mobi_write_ncx_level(writer, ncx, count, 0, 0, count - 1, &seq);
         if (ret != MOBI_SUCCESS) { goto cleanup; }
     }
 
