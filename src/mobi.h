@@ -255,6 +255,7 @@ extern "C"
         uint32_t uid; /**< Record unique id, usually sequential even numbers */
         unsigned char *data; /**< Record data */
         struct MOBIPdbRecord *next; /**< Pointer to the next record or NULL */
+        bool borrowed; /**< Record data belongs to the caller of mobi_load_buffer */
     } MOBIPdbRecord;
 
     /**
@@ -482,6 +483,9 @@ extern "C"
      @{
      */
     MOBI_EXPORT const char * mobi_version(void);
+    /** Borrow a writable document buffer until all derived parts and the book are freed.
+     * For mapped files use a private writable mapping and keep the file stable. */
+    MOBI_EXPORT MOBI_RET mobi_load_buffer(MOBIData *m, unsigned char *data, size_t length);
     MOBI_EXPORT MOBI_RET mobi_load_file(MOBIData *m, FILE *file);
     MOBI_EXPORT MOBI_RET mobi_load_filename(MOBIData *m, const char *path);
     

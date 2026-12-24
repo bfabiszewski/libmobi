@@ -18,19 +18,29 @@
 #include "index.h"
 #include "debug.h"
 
+/* Read a fixed-size header or directory entry from either input. */
+static bool mobi_read_exact(FILE *file, MOBIBuffer *source, MOBIBuffer *dest) {
+    if (source) {
+        mobi_buffer_getraw(dest->data, source, dest->maxlen);
+        return source->error == MOBI_SUCCESS;
+    }
+    return fread(dest->data, 1, dest->maxlen, file) == dest->maxlen;
+}
+
 /**
  @brief Read palm database header from file into MOBIData structure (MOBIPdbHeader)
  
  @param[in,out] m MOBIData structure to be filled with read data
- @param[in] file Filedescriptor to read from
+ @param[in] file Input file, or NULL for buffer input
+ @param[in] source Input buffer, or NULL for file input
  @return MOBI_RET status code (on success MOBI_SUCCESS)
  */
-MOBI_RET mobi_load_pdbheader(MOBIData *m, FILE *file) {
+static MOBI_RET mobi_load_pdbheader(MOBIData *m, FILE *file, MOBIBuffer *source) {
     if (m == NULL) {
         debug_print("%s", "Mobi structure not initialized\n");
         return MOBI_INIT_FAILED;
     }
-    if (!file) {
+    if (!file && !source) {
         return MOBI_FILE_NOT_FOUND;
     }
     MOBIBuffer *buf = mobi_buffer_init(PALMDB_HEADER_LEN);
@@ -38,8 +48,7 @@ MOBI_RET mobi_load_pdbheader(MOBIData *m, FILE *file) {
         debug_print("%s\n", "Memory allocation failed");
         return MOBI_MALLOC_FAILED;
     }
-    const size_t len = fread(buf->data, 1, PALMDB_HEADER_LEN, file);
-    if (len != PALMDB_HEADER_LEN) {
+    if (!mobi_read_exact(file, source, buf)) {
         mobi_buffer_free(buf);
         return MOBI_DATA_CORRUPT;
     }
@@ -72,15 +81,16 @@ MOBI_RET mobi_load_pdbheader(MOBIData *m, FILE *file) {
  @brief Read list of database records from file into MOBIData structure (MOBIPdbRecord)
  
  @param[in,out] m MOBIData structure to be filled with read data
- @param[in] file Filedescriptor to read from
+ @param[in] file Input file, or NULL for buffer input
+ @param[in] source Input buffer, or NULL for file input
  @return MOBI_RET status code (on success MOBI_SUCCESS)
  */
-MOBI_RET mobi_load_reclist(MOBIData *m, FILE *file) {
+static MOBI_RET mobi_load_reclist(MOBIData *m, FILE *file, MOBIBuffer *source) {
     if (m == NULL) {
         debug_print("%s", "Mobi structure not initialized\n");
         return MOBI_INIT_FAILED;
     }
-    if (!file) {
+    if (!file && !source) {
         debug_print("%s", "File not ready\n");
         return MOBI_FILE_NOT_FOUND;
     }
@@ -96,8 +106,7 @@ MOBI_RET mobi_load_reclist(MOBIData *m, FILE *file) {
             debug_print("%s\n", "Memory allocation failed");
             return MOBI_MALLOC_FAILED;
         }
-        const size_t len = fread(buf->data, 1, PALMDB_RECORD_INFO_SIZE, file);
-        if (len != PALMDB_RECORD_INFO_SIZE) {
+        if (!mobi_read_exact(file, source, buf)) {
             mobi_buffer_free(buf);
             return MOBI_DATA_CORRUPT;
         }
@@ -836,20 +845,27 @@ MOBI_RET mobi_parse_fdst(const MOBIData *m, MOBIRawml *rawml) {
     return MOBI_SUCCESS;
 }
 
-/**
- @brief Read MOBI document from file into MOBIData structure
- 
- @param[in,out] m MOBIData structure to be filled with read data
- @param[in] file File descriptor to read from
- @return MOBI_RET status code (on success MOBI_SUCCESS)
- */
-MOBI_RET mobi_load_file(MOBIData *m, FILE *file) {
+/* Validate every span before exposing record data to the parsers. */
+static MOBI_RET mobi_borrow_records(MOBIData *m, MOBIBuffer *source) {
+    for (MOBIPdbRecord *rec = m->rec; rec; rec = rec->next) {
+        const size_t end = rec->next ? rec->next->offset : source->maxlen;
+        if (rec->offset < source->offset || rec->offset >= end || end > source->maxlen) {
+            return MOBI_DATA_CORRUPT;
+        }
+        rec->size = end - rec->offset;
+        rec->data = source->data + rec->offset;
+        rec->borrowed = true;
+    }
+    return MOBI_SUCCESS;
+}
+
+static MOBI_RET mobi_load_document(MOBIData *m, FILE *file, MOBIBuffer *source) {
     MOBI_RET ret;
     if (m == NULL) {
         debug_print("%s", "Mobi structure not initialized\n");
         return MOBI_INIT_FAILED;
     }
-    ret = mobi_load_pdbheader(m, file);
+    ret = mobi_load_pdbheader(m, file, source);
     if (ret != MOBI_SUCCESS) {
         return ret;
     }
@@ -861,11 +877,11 @@ MOBI_RET mobi_load_file(MOBIData *m, FILE *file) {
         debug_print("%s", "No records found\n");
         return MOBI_DATA_CORRUPT;
     }
-    ret = mobi_load_reclist(m, file);
+    ret = mobi_load_reclist(m, file, source);
     if (ret != MOBI_SUCCESS) {
         return ret;
     }
-    ret = mobi_load_rec(m, file);
+    ret = source ? mobi_borrow_records(m, source) : mobi_load_rec(m, file);
     if (ret != MOBI_SUCCESS) {
         return ret;
     }
@@ -903,6 +919,42 @@ MOBI_RET mobi_load_file(MOBIData *m, FILE *file) {
         }
     }
     return MOBI_SUCCESS;
+}
+
+/**
+ @brief Load a document without copying its record payloads.
+
+ The caller owns data, including on failure. Keep it writable and stable until
+ all derived objects and m have been freed. For mmap use a private writable
+ mapping. Do not truncate the underlying file while the mapping is in use.
+
+ @param[in,out] m Freshly initialized MOBIData
+ @param[in,out] data Complete document, starting at the PDB header
+ @param[in] length Document size in bytes
+ @return MOBI_RET status code
+ */
+MOBI_RET mobi_load_buffer(MOBIData *m, unsigned char *data, size_t length) {
+    if (!data || length < PALMDB_HEADER_LEN) {
+        return MOBI_DATA_CORRUPT;
+    }
+    MOBIBuffer *source = mobi_buffer_init_null(data, length);
+    if (!source) {
+        return MOBI_MALLOC_FAILED;
+    }
+    MOBI_RET ret = mobi_load_document(m, NULL, source);
+    mobi_buffer_free_null(source);
+    return ret;
+}
+
+/**
+ @brief Read MOBI document from file into MOBIData structure
+
+ @param[in,out] m MOBIData structure to be filled with read data
+ @param[in] file File descriptor to read from
+ @return MOBI_RET status code (on success MOBI_SUCCESS)
+ */
+MOBI_RET mobi_load_file(MOBIData *m, FILE *file) {
+    return mobi_load_document(m, file, NULL);
 }
 
 /**

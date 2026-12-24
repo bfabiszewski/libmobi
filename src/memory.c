@@ -127,7 +127,9 @@ void mobi_free_rec(MOBIData *m) {
     while (curr != NULL) {
         tmp = curr;
         curr = curr->next;
-        free(tmp->data);
+        if (!tmp->borrowed) {
+            free(tmp->data);
+        }
         free(tmp);
         tmp = NULL;
     }
