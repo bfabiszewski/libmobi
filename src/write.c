@@ -421,9 +421,10 @@ MOBI_RET mobi_update_record0(MOBIData *m, const size_t seqnumber) {
     memcpy(data, buf->data, buf->offset);
     record0->size = buf->offset;
     mobi_buffer_free(buf);
-    if (record0->data) {
+    if (record0->data && !record0->borrowed) {
         free(record0->data);
     }
+    record0->borrowed = false;
     record0->data = data;
     return MOBI_SUCCESS;
 }

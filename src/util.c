@@ -1187,7 +1187,9 @@ MOBI_RET mobi_delete_records_by_seqnumber(MOBIData *m, const size_t num, size_t 
     while (curr != NULL) {
         MOBIPdbRecord *tmp = curr;
         curr = curr->next;
-        free(tmp->data);
+        if (!tmp->borrowed) {
+            free(tmp->data);
+        }
         free(tmp);
         tmp = NULL;
     }
